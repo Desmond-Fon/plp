@@ -1,15 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useEffect, useState } from "react";
-import { initializeApp, type FirebaseApp } from "firebase/app";
 import {
-  getAuth,
-  signInAnonymously,
-  signInWithCustomToken,
-  onAuthStateChanged,
-  // type Auth,
-} from "firebase/auth";
-import {
-  getFirestore,
   doc,
   onSnapshot,
   setDoc,
@@ -19,39 +10,14 @@ import {
   addDoc,
   serverTimestamp,
   setLogLevel,
-  type Firestore,
-  type DocumentReference,
 } from "firebase/firestore";
+import { appId, auth, db, ensureSignedIn, paths } from "./lib/firebase-client";
 
-/* -------------------- Canvas globals -------------------- */
-// The Canvas runtime injects these at build/host time.
-// Declare them so TypeScript is happy even if they don't exist at compile time.
-declare const __app_id: string | undefined;
-declare const __firebase_config: string | undefined;
-declare const __initial_auth_token: string | undefined;
-
-/* -------------------- Runtime configuration -------------------- */
-const appId: string =
-  typeof __app_id !== "undefined" ? __app_id : "default-app-id";
-const firebaseConfig =
-  typeof __firebase_config !== "undefined"
-    ? JSON.parse(__firebase_config)
-    : null;
-const initialAuthToken: string | null =
-  typeof __initial_auth_token !== "undefined" ? __initial_auth_token : null;
-
-/* -------------------- Module-level Firebase handles -------------------- */
-let dbInstance: Firestore | null = null;
-// let authInstance: Auth | null = null;
-
-/* -------------------- Types -------------------- */
 type MessageType = "error" | "success" | "";
-
 interface MessageState {
   type: MessageType;
   text: string;
 }
-
 interface FormState {
   firstName: string;
   surname: string;
@@ -60,22 +26,17 @@ interface FormState {
   state: string;
   localGovernment: string;
 }
-
 type FormErrors = Partial<Record<keyof FormState, string>>;
 
-/* =========================================================
-   Component
-========================================================= */
 const App: React.FC = () => {
-  // --- State ---
   const [signupCount, setSignupCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [message, setMessage] = useState<MessageState>({ type: "", text: "" });
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<FormErrors>({});
   const [showModal, setShowModal] = useState<boolean>(false);
 
+  // 🔄 NEW: we won’t block on having a UID; writes will add it only if available
   const [formState, setFormState] = useState<FormState>({
     firstName: "",
     surname: "",
@@ -85,127 +46,80 @@ const App: React.FC = () => {
     localGovernment: "",
   });
 
-  // Firestore log level
   useEffect(() => {
-    // must be lowercase per SDK typing: 'debug' | 'error' | 'silent'
     setLogLevel("debug");
   }, []);
 
-  /* -------------------- Firebase init + listeners -------------------- */
+  // ✅ Start listening to the counter immediately (no auth gate)
   useEffect(() => {
-    if (!firebaseConfig) {
-      setMessage({
-        type: "error",
-        text: "Database error: Firebase config missing.",
-      });
-      setIsLoading(false);
-      return;
-    }
-
-    const app: FirebaseApp = initializeApp(firebaseConfig);
-    dbInstance = getFirestore(app);
-    // const authInstance = getAuth(app);
-
-    const setupCounterListener = (db: Firestore, currentAppId: string) => {
-      const counterPath = `artifacts/${currentAppId}/public/data/signups/counter`;
-      const counterRef = doc(db, counterPath);
-
-      const unsubscribe = onSnapshot(
-        counterRef,
-        (docSnap) => {
-          const count = docSnap.exists()
-            ? (docSnap.data().count as number) ?? 0
-            : 0;
-          setSignupCount(count);
-          setIsLoading(false);
-          console.log("Current sign-up count:", count);
-        },
-        (error) => {
-          console.error("Error listening to counter:", error);
-          setMessage({
-            type: "error",
-            text: `Real-time update error: ${error.code}`,
-          });
-          setIsLoading(false);
-        }
-      );
-
-      return unsubscribe;
-    };
-
-    const unsubscribeAuth = onAuthStateChanged(getAuth(app), async (user) => {
-      if (user) {
-        setCurrentUserId(user.uid);
-        setupCounterListener(dbInstance!, appId);
-      } else {
-        try {
-          if (initialAuthToken) {
-            await signInWithCustomToken(getAuth(app), initialAuthToken);
-          } else {
-            await signInAnonymously(getAuth(app));
-          }
-        } catch (error: unknown) {
-          const err = error as Error;
-          console.error("Firebase sign-in failed:", err);
-          setMessage({
-            type: "error",
-            text: `Authentication failed: ${err.message}`,
-          });
-          setIsLoading(false);
-        }
+    const counterRef = doc(db, paths.counter(appId));
+    const unsub = onSnapshot(
+      counterRef,
+      (snap) => {
+        const count = snap.exists() ? (snap.data().count as number) ?? 0 : 0;
+        setSignupCount(count);
+        setIsLoading(false);
+      },
+      (error) => {
+        console.error("Counter listener error:", error);
+        setMessage({
+          type: "error",
+          text: `Real-time update error: ${error.code}`,
+        });
+        setIsLoading(false);
       }
+    );
+
+    // 🔕 Try to get anonymous auth in the background (no UI dependency)
+    // If this fails due to rules, your writes will still call ensureSignedIn() again.
+    ensureSignedIn().catch(() => {
+      /* ignore background failure */
     });
 
-    return () => {
-      // Only unsubscribes auth observer. (The counter listener is created after auth.)
-      unsubscribeAuth();
-    };
+    return () => unsub();
   }, []);
 
-  /* -------------------- Form + validation -------------------- */
   const validateForm = (): boolean => {
     const errors: FormErrors = {};
-    let isValid = true;
-
+    let ok = true;
     if (!formState.firstName.trim()) {
       errors.firstName = "First Name is required.";
-      isValid = false;
+      ok = false;
     }
     if (!formState.surname.trim()) {
       errors.surname = "Surname is required.";
-      isValid = false;
+      ok = false;
     }
     if (!formState.email.trim()) {
       errors.email = "Email Address is required.";
-      isValid = false;
+      ok = false;
     } else if (!/\S+@\S+\.\S+/.test(formState.email)) {
       errors.email = "Email Address is invalid.";
-      isValid = false;
+      ok = false;
     }
     if (!formState.phone.trim()) {
       errors.phone = "Phone Number is required.";
-      isValid = false;
+      ok = false;
     } else if (!/^\+?[0-9\s-]{10,}$/.test(formState.phone)) {
       errors.phone = "Phone Number is invalid (min 10 digits).";
-      isValid = false;
+      ok = false;
     }
     if (!formState.state.trim()) {
       errors.state = "State is required.";
-      isValid = false;
+      ok = false;
     }
     if (!formState.localGovernment.trim()) {
       errors.localGovernment = "LGA is required.";
-      isValid = false;
+      ok = false;
     }
-
     setFormErrors(errors);
-    return isValid;
+    return ok;
   };
 
   const handleInputChange: React.ChangeEventHandler<HTMLInputElement> = (e) => {
     const { id, value } = e.target;
-    setFormState((prev) => ({ ...prev, [id]: value }));
-    setFormErrors((prev) => ({ ...prev, [id]: undefined }));
+    setFormState((p) => ({ ...p, [id]: value }));
+    setFormErrors((p) => ({ ...p, [id]: undefined }));
   };
 
   const closeModal = () => {
@@ -234,30 +148,28 @@ const App: React.FC = () => {
       });
       return;
     }
-    if (!dbInstance || !currentUserId) {
-      setMessage({
-        type: "error",
-        text: "Database not ready. Please wait for authentication.",
-      });
-      return;
-    }
 
     setIsSubmitting(true);
     setMessage({ type: "", text: "" });
 
     try {
-      // 1) save private registration
-      const userRegistrationPath = `artifacts/${appId}/users/${currentUserId}/registrations`;
-      await addDoc(collection(dbInstance, userRegistrationPath), {
+      // 🌟 Ensure we have an auth context ONLY NOW (silent anonymous)
+      await ensureSignedIn();
+      const uid = auth.currentUser?.uid ?? null;
+
+      // 1) save registration (userId optional)
+      const userRegistrationPath = uid
+        ? paths.userRegistrations(appId, uid)
+        : `artifacts/${appId}/public/registrations`;
+      await addDoc(collection(db, userRegistrationPath), {
         ...formState,
         timestamp: serverTimestamp(),
         appId,
-        userId: currentUserId,
+        userId: uid, // could be null
       });
 
       // 2) increment public counter
-      const counterPath = `artifacts/${appId}/public/data/signups/counter`;
-      const counterRef: DocumentReference = doc(dbInstance, counterPath);
+      const counterRef = doc(db, paths.counter(appId));
       try {
         await updateDoc(counterRef, { count: increment(1) });
       } catch (e: any) {
@@ -273,9 +185,8 @@ const App: React.FC = () => {
         text: "Thank you for joining our community! Your registration has been successfully recorded.",
       });
       setShowModal(true);
-    } catch (error: unknown) {
-      const err = error as Error;
-      console.error("Error during sign-up:", err);
+    } catch (err: any) {
+      console.error("Sign-up error:", err);
       setMessage({
         type: "error",
         text: `Registration failed: ${err.message}`,
@@ -287,10 +198,7 @@ const App: React.FC = () => {
 
   const getMessageClass = (): string => {
     if (!message.text || message.type === "success") return "hidden";
-    const base = "p-4 rounded-lg text-sm";
-    return message.type === "error"
-      ? `${base} bg-red-100 text-red-700`
-      : "hidden";
+    return "p-4 rounded-lg text-sm bg-red-100 text-red-700";
   };
 
   const submitButtonText = isSubmitting ? "Joining..." : "Join";
@@ -468,11 +376,6 @@ const App: React.FC = () => {
           <p className="mt-4 text-xl font-medium text-gray-600">
             Committed Progressives have signed up!
           </p>
-          {currentUserId && (
-            <p id="auth-status" className="mt-2 text-sm text-apc-green">
-              Authenticated as: {currentUserId}
-            </p>
-          )}
         </div>
       </section>
 
