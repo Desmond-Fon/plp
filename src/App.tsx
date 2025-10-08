@@ -3,15 +3,16 @@ import React, { useEffect, useState } from "react";
 import {
   doc,
   onSnapshot,
-  setDoc,
-  updateDoc,
+  // setDoc,
+  // updateDoc,
   increment,
   collection,
-  addDoc,
+  // addDoc,
   serverTimestamp,
   setLogLevel,
+  writeBatch,
 } from "firebase/firestore";
-import { appId, auth, db, ensureSignedIn, paths } from "./lib/firebase-client";
+import { appId, db, ensureSignedIn, paths } from "./lib/firebase-client";
 
 type MessageType = "error" | "success" | "";
 interface MessageState {
@@ -153,32 +154,31 @@ const App: React.FC = () => {
     setMessage({ type: "", text: "" });
 
     try {
-      // 🌟 Ensure we have an auth context ONLY NOW (silent anonymous)
-      await ensureSignedIn();
-      const uid = auth.currentUser?.uid ?? null;
+      const publicRegsCol = collection(
+        db,
+        `artifacts/${appId}/public/data/registrations`
+      );
+      const regRef = doc(publicRegsCol); // auto-id
 
-      // 1) save registration (userId optional)
-      const userRegistrationPath = uid
-        ? paths.userRegistrations(appId, uid)
-        : `artifacts/${appId}/public/registrations`;
-      await addDoc(collection(db, userRegistrationPath), {
+      // counter doc can stay as you had it (6 segments is fine for a document)
+      const counterRef = doc(
+        db,
+        `artifacts/${appId}/public/data/signups/counter`
+      );
+      const batch = writeBatch(db);
+      batch.set(regRef, {
         ...formState,
-        timestamp: serverTimestamp(),
         appId,
-        userId: uid, // could be null
+        userId: null, // optional; no auth
+        timestamp: serverTimestamp(), // set on server
       });
+      batch.set(
+        counterRef,
+        { count: increment(1) }, // atomic increment
+        { merge: true }
+      );
 
-      // 2) increment public counter
-      const counterRef = doc(db, paths.counter(appId));
-      try {
-        await updateDoc(counterRef, { count: increment(1) });
-      } catch (e: any) {
-        if (e.code === "not-found") {
-          await setDoc(counterRef, { count: 1 });
-        } else {
-          throw e;
-        }
-      }
+      await batch.commit();
 
       setMessage({
         type: "success",

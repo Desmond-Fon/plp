@@ -1,6 +1,11 @@
 // src/lib/firebase.client.ts
-import { initializeApp, getApp, getApps, type FirebaseOptions } from "firebase/app";
-import { getFirestore, Firestore } from "firebase/firestore";
+import {
+  initializeApp,
+  getApp,
+  getApps,
+  type FirebaseOptions,
+} from "firebase/app";
+import { getFirestore, type Firestore } from "firebase/firestore";
 import {
   getAuth,
   type Auth,
@@ -14,17 +19,18 @@ declare const __app_id: string | undefined;
 declare const __firebase_config: string | undefined;
 declare const __initial_auth_token: string | undefined;
 
-/** Your fallback (from Firebase console) */
-const EMBEDDED_CONFIG: FirebaseOptions = {
-  apiKey: "AIzaSyAF0LnhBk3Jwb7a9NRblDXZJFQqq2CYlVc",
-  authDomain: "progressive-leadership-project.firebaseapp.com",
-  projectId: "progressive-leadership-project",
-  storageBucket: "progressive-leadership-project.firebasestorage.app",
-  messagingSenderId: "331051126643",
-  appId: "1:331051126643:web:9409171fdf3c2b67c8bf06",
-  measurementId: "G-WJ51JCC5W2",
+/** Firebase config from environment variables */
+const ENV_CONFIG: FirebaseOptions = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID,
 };
 
+/** Determine config priority (env > injected > embedded) */
 function resolveConfig(): FirebaseOptions {
   try {
     if (typeof __firebase_config !== "undefined" && __firebase_config) {
@@ -33,7 +39,7 @@ function resolveConfig(): FirebaseOptions {
   } catch {
     // fall through
   }
-  return EMBEDDED_CONFIG;
+  return ENV_CONFIG;
 }
 
 export const appId: string =
